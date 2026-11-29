@@ -1,7 +1,9 @@
 import hashlib
 import json
+import logging
 import random
 import threading
+import traceback
 import uuid
 from datetime import datetime as dt
 from time import sleep
@@ -16,8 +18,12 @@ from sqlalchemy.sql import text as sql
 from orcha import current_time
 from orcha.core import tables
 from orcha.core.database import Base
+from orcha.utils.log import LogManager
 from orcha.utils.sqlalchemy import postgres_scaffold
 from orcha.utils.threading import run_function_with_timeout
+
+_logger = logging.getLogger(__name__)
+_consumer_log = LogManager('mqueue_consumer')
 
 
 # ORM record classes for the message queue, mapped onto the single-source-of-truth
@@ -331,14 +337,80 @@ class Consumer():
     def _process_callbacks(
             callbacks: list[Callable[[Channel, Message], Any]],
             message_id: str,
-            channel: Channel,
+            channel: str,
             message: Message
         ):
+        failures: list[dict[str, str]] = []
         for callback in callbacks:
-            callback(channel, message)
+            callback_name = getattr(callback, '__qualname__', repr(callback))
+            try:
+                callback(channel, message)
+            except Exception as exc:
+                trace = traceback.format_exc()
+                failure = {
+                    'callback': callback_name,
+                    'error': f'{type(exc).__name__}: {exc}',
+                    'traceback': trace,
+                }
+                failures.append(failure)
+                _logger.exception(
+                    'Callback %s failed for mqueue message %s on channel %s',
+                    callback_name,
+                    message_id,
+                    channel,
+                )
+                _consumer_log.add_entry(
+                    actor='callback_worker',
+                    category='callback_error',
+                    text=f'Callback {callback_name} failed',
+                    json={
+                        'channel': channel,
+                        'message_id': message_id,
+                        'callback': callback_name,
+                        'error': f'{type(exc).__name__}: {exc}',
+                        'traceback': trace,
+                    },
+                )
+
+        if failures:
+            _logger.error(
+                'Mqueue message %s was not acknowledged because %d callback(s) failed',
+                message_id,
+                len(failures),
+            )
+            return Status.Ack.FAIL
+
         # Ack out the loop, only need to ack once for the message
         # once all callbacks have been processed
-        Consumer.ack_message(message_id)
+        try:
+            ack_status = Consumer.ack_message(message_id)
+        except Exception as exc:
+            trace = traceback.format_exc()
+            _logger.exception('Failed to acknowledge mqueue message %s', message_id)
+            _consumer_log.add_entry(
+                actor='callback_worker',
+                category='ack_error',
+                text='Failed to acknowledge message',
+                json={
+                    'channel': channel,
+                    'message_id': message_id,
+                    'error': f'{type(exc).__name__}: {exc}',
+                    'traceback': trace,
+                },
+            )
+            return Status.Ack.FAIL
+        if ack_status != Status.Ack.SUCCESS:
+            _consumer_log.add_entry(
+                actor='callback_worker',
+                category='ack_error',
+                text='Broker rejected message acknowledgement',
+                json={
+                    'channel': channel,
+                    'message_id': message_id,
+                    'status': ack_status,
+                },
+            )
+        return ack_status
 
     @staticmethod
     def register_consumer(

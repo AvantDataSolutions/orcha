@@ -33,9 +33,11 @@ defined in ``orcha.core.tables`` and created by the orcha migrations.
 """
 from __future__ import annotations
 
+import logging
 import os
 import socket
 import threading
+import traceback
 from dataclasses import dataclass
 from datetime import datetime as dt
 from datetime import timedelta as td
@@ -47,6 +49,7 @@ from orcha.core.database import Base, is_configured, session_maker
 from orcha.utils.log import LogManager
 
 tm_log = LogManager('thread_monitor')
+_logger = logging.getLogger(__name__)
 
 # Default heartbeat chunk - the longest a managed thread will sleep before
 # refreshing its heartbeat while idling between ticks.
@@ -64,7 +67,7 @@ def _safe_log(category: str, text: str, json: dict | None = None) -> None:
             actor='thread_monitor', category=category, text=text, json=json or {}
         )
     except Exception:
-        pass
+        _logger.exception('Failed to record thread monitor event %s', category)
 
 
 class ThreadState(str, Enum):
@@ -341,6 +344,7 @@ class ManagedThread:
                             'group': self.group,
                             'error': last_error,
                             'consecutive_errors': consecutive,
+                            'traceback': traceback.format_exc(),
                         }
                     )
                     if (

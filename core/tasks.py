@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import traceback
 from abc import ABC
 from dataclasses import dataclass
 from datetime import datetime as dt
@@ -1697,5 +1698,15 @@ class FailedRunsMonitor(TaskMonitorBase):
             if self.exec_function:
                 self.exec_function(run, fail_count)
         except Exception as e:
-            print(f'Error executing monitor function: {e}')
+            _tasks_log.add_entry(
+                actor=self.__class__.__name__,
+                category='monitor_function_error',
+                text='Failed to execute monitor function',
+                json={
+                    'run_id': run.run_idk,
+                    'task_id': task.task_idk,
+                    'error': f'{type(e).__name__}: {e}',
+                    'traceback': traceback.format_exc(),
+                },
+            )
         self.alert.send_alert(message=message_string)

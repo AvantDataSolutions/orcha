@@ -1,8 +1,11 @@
 import base64
+import logging
 from dataclasses import dataclass
 from importlib.resources import as_file, files
 
 from orcha.utils import graph_api
+
+_logger = logging.getLogger(__name__)
 
 
 def send_email(
@@ -60,9 +63,7 @@ def send_email(
     try:
         return graph_api.do_post(endpoint, token, data)
     except Exception as e:
-        print('---------- ERROR SENDING EMAIL -----------')
-        print(e)
-        print('------------------------------------------')
+        _logger.exception('Error sending email via Microsoft Graph')
         return str(e)
 
 

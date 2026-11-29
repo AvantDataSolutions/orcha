@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+import traceback
 from dataclasses import dataclass, field
 from datetime import datetime as dt
 from functools import wraps
@@ -309,7 +310,8 @@ class DatabaseEntity(EntityBase):
                     'module_idk': self.module_idk,
                     'schema_name': schema_name,
                     'table_name': table_name,
-                    'error': str(e)
+                    'error': str(e),
+                    'traceback': traceback.format_exc(),
                 }
             )
             raise Exception(
@@ -349,7 +351,8 @@ class DatabaseEntity(EntityBase):
                     'module_idk': self.module_idk,
                     'schema_name': schema_name,
                     'table_name': table_name,
-                    'error': str(e)
+                    'error': str(e),
+                    'traceback': traceback.format_exc(),
                 }
             )
             raise e

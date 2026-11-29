@@ -23,7 +23,11 @@ def _no_broker(monkeypatch):
     """Neutralise MonitorBase's consumer registration / broker ping."""
     from orcha.utils import mqueue
 
-    monkeypatch.setattr(mqueue.Consumer, "register_consumer", lambda *a, **k: None)
+    monkeypatch.setattr(
+        mqueue.Consumer,
+        "register_consumer",
+        lambda *a, **k: mqueue.Status.RegisterConsumer.SUCCESS,
+    )
     monkeypatch.setattr(mqueue.Consumer, "run", lambda *a, **k: None)
 
 

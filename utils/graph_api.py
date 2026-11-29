@@ -59,6 +59,20 @@ def get_msal_token_app_only_login(
     Using the Resource Owner Password Credential (ROPC) flow for accessing single shared files
     is another option.
     """
+    missing = [
+        name
+        for name, value in (
+            ('client_id', client_id),
+            ('client_secret', client_secret),
+            ('authority', authority),
+        )
+        if not value or not str(value).strip()
+    ]
+    if missing:
+        raise RuntimeError(
+            f'Missing Microsoft Graph credential(s): {", ".join(missing)}'
+        )
+
     app = msal.ConfidentialClientApplication(
         client_id, authority=authority,
         client_credential=client_secret,
@@ -70,13 +84,17 @@ def get_msal_token_app_only_login(
     if not result:
         result = app.acquire_token_for_client(scopes=scope)
 
-    if not result:
-        raise Exception('Failed to acquire token.')
-
-    if result.get('access_token'):
+    if result and result.get('access_token'):
         return result['access_token']
-    else:
-        raise Exception('Failed to acquire token.')
+
+    error = (result or {}).get('error', 'token_not_returned')
+    description = (result or {}).get(
+        'error_description',
+        'Microsoft identity provider did not return an access token',
+    )
+    raise RuntimeError(
+        f'Failed to acquire Microsoft Graph token: {error}: {description}'
+    )
 
 
 def get_msal_token_resource_owner_login(

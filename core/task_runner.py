@@ -185,27 +185,41 @@ class ThreadHandler():
             - Checking if the run has been cancelled
             - Updating the run times in the run output
             """
-            while running_dict.get(run.run_idk, False):
-                # sleep at the start so we will always get 'one last run'
-                # before the loop is broken
-                time.sleep(5)
-                current_run_times = kvdb.get(
-                    key='current_run_times',
-                    as_type=list,
-                    storage_type='local'
-                )
-                if current_run_times is not None and len(current_run_times) > 0:
-                    new_output = {'run_times': current_run_times}
-                    run.set_output(new_output, merge=True)
+            try:
+                while running_dict.get(run.run_idk, False):
+                    # sleep at the start so we will always get 'one last run'
+                    # before the loop is broken
+                    time.sleep(5)
+                    try:
+                        current_run_times = kvdb.get(
+                            key='current_run_times',
+                            as_type=list,
+                            storage_type='local'
+                        )
+                        if current_run_times is not None and len(current_run_times) > 0:
+                            new_output = {'run_times': current_run_times}
+                            run.set_output(new_output, merge=True)
 
-                run.update_active()
-                self.update_active_all_tasks()
-                # If the run has been cancelled then we need to stop the thread
-                if run.status == 'cancelled':
-                    orcha_threading.expire_timeout(run.run_idk)
-            # remove the run from the running dict to avoid
-            # long running threads from taking up memory
-            running_dict.pop(run.run_idk, None)
+                        run.update_active()
+                        self.update_active_all_tasks()
+                        # If the run has been cancelled then we need to stop the thread
+                        if run.status == 'cancelled':
+                            orcha_threading.expire_timeout(run.run_idk)
+                    except Exception as exc:
+                        runner_log.add_entry(
+                            actor='run_progress_helper',
+                            category='progress_error',
+                            text=f'Failed to update progress for run {run.run_idk}',
+                            json={
+                                'run_id': run.run_idk,
+                                'error': f'{type(exc).__name__}: {exc}',
+                                'traceback': traceback.format_exc(),
+                            },
+                        )
+            finally:
+                # remove the run from the running dict to avoid
+                # long running threads from taking up memory
+                running_dict.pop(run.run_idk, None)
 
         def _run_wrapper(run: RunItem):
             """
@@ -339,13 +353,25 @@ class ThreadHandler():
                     _run_wrapper(run)
             except Exception as e:
                 is_timeout = isinstance(e, orcha_threading.TaskTimeoutException)
+                trace = traceback.format_exc()
+                runner_log.add_entry(
+                    actor='task_runner',
+                    category='run_error',
+                    text=f'Run {run.run_idk} failed',
+                    json={
+                        'task': task.name,
+                        'run_id': run.run_idk,
+                        'error': f'{type(e).__name__}: {e}',
+                        'traceback': trace,
+                    },
+                )
                 # Being safe and adding a reload to make sure we have the latest run
                 run.reload()
                 # The run may often be cancelled here so we don't want to raise
                 # if we're going from cancelled to failed; leaving it as cancelled is ok
                 run.set_status(
                     status='failed',
-                    output={'exception':f'{str(e)}, \n' + f'{traceback.format_exc()}'},
+                    output={'exception': f'{e}, \n{trace}'},
                     raise_on_backwards=False
                 )
                 run.set_progress('complete')

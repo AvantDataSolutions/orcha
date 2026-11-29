@@ -234,11 +234,21 @@ class MonitorBase(ABC):
         self.message_channel = message_channel
         self.alert = alert
 
-        mqueue.Consumer.register_consumer(
+        registration_status = mqueue.Consumer.register_consumer(
             consumer_name=monitor_name,
             channel=message_channel,
             callback=check_function
         )
+        if registration_status != mqueue.Status.RegisterConsumer.SUCCESS:
+            _monitor_log.add_entry(
+                actor=monitor_name,
+                category='monitor_registration_error',
+                text=f'Monitor {monitor_name} failed to register with the broker',
+                json={'status': registration_status},
+            )
+            raise RuntimeError(
+                f'Monitor {monitor_name} registration failed: {registration_status}'
+            )
         mqueue.Consumer.run()
 
     @abstractmethod
