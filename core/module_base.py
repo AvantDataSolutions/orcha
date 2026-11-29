@@ -62,6 +62,38 @@ to make sure it is in scope for all modules intended to be affected.
 """
 
 
+def _module_table_references(module_base: ModuleBase) -> list[dict[str, str | None]]:
+    """Return stable table identity data carried by a source or sink module."""
+    table_objects: list[object] = []
+    tables = getattr(module_base, 'tables', None)
+    if tables is not None:
+        if isinstance(tables, (list, tuple, set, frozenset)):
+            table_objects.extend(tables)
+        else:
+            table_objects.append(tables)
+
+    table = getattr(module_base, 'table', None)
+    if table is not None:
+        table_objects.append(table)
+
+    references: list[dict[str, str | None]] = []
+    seen: set[tuple[str | None, str]] = set()
+    for table_object in table_objects:
+        table_name = getattr(table_object, 'name', None)
+        if not table_name:
+            continue
+        schema = getattr(table_object, 'schema', None)
+        reference = {
+            'schema': str(schema) if schema is not None else None,
+            'name': str(table_name),
+        }
+        key = (reference['schema'], reference['name'])
+        if key not in seen:
+            seen.add(key)
+            references.append(reference)
+    return references
+
+
 def module_function(func):
     """
     Decorator for module functions that will catch any exceptions and
@@ -112,6 +144,7 @@ def module_function(func):
                     'module_idk': module_base.module_idk,
                     'module_type' : module_type,
                     'module_entity': entity.module_idk if entity else None,
+                    'module_tables': _module_table_references(module_base),
                     'start_time_posix': start_time.timestamp(),
                     'end_time_posix': end_time.timestamp(),
                     'duration_seconds': round(duration, 3),
@@ -448,7 +481,7 @@ class SourceBase(ModuleBase):
     #     return object.__getattribute__(self, name)
 
     @module_function
-    def get(self, **kwargs) -> pd.DataFrame:
+    def get(self, **kwargs) -> pd.DataFrame | None:
         """
         The get method is used to get data from the source. Implementations
         are specific to the source type. Raises an exception if called directly
@@ -493,10 +526,11 @@ class PythonSource(SourceBase, Generic[GenericEntity]):
     Returns a dataframe.
     """
     data_entity: GenericEntity | None
-    function: Callable[[GenericEntity], pd.DataFrame]
+    function: Callable[[GenericEntity], pd.DataFrame | None]
+    tables: list[Table] = field(default_factory=list)
 
     @module_function
-    def get(self, **kwargs) -> pd.DataFrame:
+    def get(self, **kwargs) -> pd.DataFrame | None:
         """
         Calls the source function with the data entity
         as the first argument and any kwargs after that
