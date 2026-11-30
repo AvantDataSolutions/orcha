@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from string import Formatter
-from typing import Any, Callable, Generic, Literal, Mapping, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 
 import pandas as pd
 import requests
 from requests.cookies import RequestsCookieJar
 
-from orcha.core.module_base import EntityBase, SourceBase, SinkBase, module_function
+from orcha.core.module_base import EntityBase, SinkBase, SourceBase, module_function
 
 
 class RestEntity(EntityBase):
