@@ -104,19 +104,19 @@ def _get_sitepass_creds(rest_entity: RestEntity) -> RequestsCookieJar:
         "sec-fetch-site": "same-origin"
     }
 
-    auth_creds = {}
+    auth_creds: dict[str, str] = {}
     r = requests.post(url, headers=headers, data=payload, allow_redirects=True)
 
     if r.status_code != 200:
         raise Exception(f'Failed to get Sitepass scrape credentials with status code {r.status_code}')
     if len(r.cookies) > 0:
         for c in r.cookies:
-            auth_creds[c.name] = c.value
+            auth_creds[c.name] = c.value or ''
     else:
         for pr in r.history:
             if len(pr.cookies) > 0:
                 for c in pr.cookies:
-                    auth_creds[c.name] = c.value
+                    auth_creds[c.name] = c.value or ''
 
     return requests_utils.cookiejar_from_dict(auth_creds)
 
