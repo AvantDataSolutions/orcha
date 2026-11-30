@@ -12,6 +12,7 @@ import inspect as py_inspect
 import pandas as pd
 from sqlalchemy import Column, Index, MetaData, Table, inspect
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.sql import text as sql
 
@@ -19,6 +20,7 @@ from orcha import current_time
 from orcha.utils import kvdb
 from orcha.utils.log import LogManager
 from orcha.utils.sqlalchemy import create_table
+from orcha.utils.write_errors import DataWriteError, to_write_error
 
 _module_log = LogManager('module_base')
 
@@ -154,6 +156,12 @@ def module_function(func):
                 })
                 func_complete = True
             except Exception as e:
+                if isinstance(e, DataWriteError):
+                    # The database rejected the data itself, so a retry would
+                    # fail the same way. Raise it unwrapped so callers can
+                    # catch it by type; it already names the table and rows.
+                    e.module_idk = module_base.module_idk
+                    raise
                 # if the function failed then we should retry
                 # increment the retry count and record the exception
                 retry_count = retry_count + 1
@@ -607,13 +615,25 @@ class DatabaseSink(SinkBase):
                 f'Columns in data provided ({missing_cols}) not found in table {self.table.name}'
             )
 
-        self.data_entity.to_sql(
-            data=data,
-            table=self.table,
-            if_exists=self.if_exists,
-            index=self.index,
-            **kwargs
-        )
+        try:
+            self.data_entity.to_sql(
+                data=data,
+                table=self.table,
+                if_exists=self.if_exists,
+                index=self.index,
+                **kwargs
+            )
+        except DBAPIError as e:
+            # Writes done in batches (upsert, delete_replace) already raise a
+            # DataWriteError; this covers the rest (pandas to_sql, MSSQL MERGE).
+            engine = getattr(self.data_entity, 'engine', None)
+            write_error = to_write_error(
+                e, table=self.table, data=data,
+                dialect=engine.dialect.name if engine is not None else None
+            )
+            if write_error is None:
+                raise
+            raise write_error from e
 
 
 @dataclass

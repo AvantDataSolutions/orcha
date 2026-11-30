@@ -23,10 +23,13 @@ from sqlalchemy.dialects.mssql import NVARCHAR
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.engine.row import Row
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.declarative import DeclarativeMeta
 from sqlalchemy.orm import Session, sessionmaker, declarative_base
 from sqlalchemy.schema import CreateSchema
 from sqlalchemy.sql import text as sql
+
+from orcha.utils.write_errors import to_write_error
 
 _SCAFFOLD_CACHE: dict[str, tuple[DeclarativeMeta, Engine, sessionmaker[Session]]] = {}
 
@@ -271,16 +274,47 @@ def sqlalchemy_replace(
         db.execute(delete_stmt)
         # Chunk data to reduce peak memory usage
         # when converting large dataframes to rows
-        for chunk in range(0, len(data), chunksize):
-            rows = data.iloc[chunk:chunk+chunksize].to_dict('records')
-            # Bug with pymssql when handling nan values, need to convert them to None
-            # https://stackoverflow.com/questions/52862703/error-while-inserting-records-with-null-values-into-sql-server-using-pymssql
-            for r in rows:
-                for k, v in r.items():
-                    if pd.isna(v) and v is not None:
-                        r[k] = None
+        for start in range(0, len(data), chunksize):
+            rows = _records(data.iloc[start:start+chunksize])
             insert_stmt = sqla_insert(table).values(rows)
-            db.execute(insert_stmt)
+            _execute_batch(db, insert_stmt, table, data, start, start + len(rows))
+
+
+def _records(chunk: pd.DataFrame) -> list[dict]:
+    """
+    The rows of ``chunk`` as dicts to insert, with missing values (NaN, NaT,
+    pd.NA) as None so they are written as NULL. Left as NaN, a missing value in
+    a Postgres integer column fails with 'integer out of range' (pandas makes an
+    integer column with a gap float64) and in a text column is stored as the
+    string 'NaN'; pymssql cannot bind NaN at all:
+    https://stackoverflow.com/questions/52862703/error-while-inserting-records-with-null-values-into-sql-server-using-pymssql
+    """
+    rows = chunk.to_dict('records')
+    for r in rows:
+        for k, v in r.items():
+            # is_scalar keeps list/dict values (ARRAY, JSON columns) away from
+            # pd.isna, which would return an array for them
+            if v is not None and pd.api.types.is_scalar(v) and pd.isna(v):
+                r[k] = None
+    return rows
+
+
+def _execute_batch(db: Session, stmt, table: Table, data: pd.DataFrame, start: int, stop: int) -> None:
+    """
+    Execute one batch of a write of ``data`` to ``table``. If the database
+    rejects the rows, raise a ``DataWriteError`` naming the offending column,
+    rows and values instead of the driver error with the whole batch's SQL.
+    """
+    try:
+        db.execute(stmt)
+    except DBAPIError as e:
+        write_error = to_write_error(
+            e, table=table, data=data,
+            dialect=db.get_bind().dialect.name, batch=(start, stop)
+        )
+        if write_error is None:
+            raise
+        raise write_error from e
 
 
 def postgres_upsert(
@@ -301,8 +335,9 @@ def postgres_upsert(
         index_elements = [column.name for column in table_inspect.primary_key]
         if len(index_elements) == 0:
             raise Exception('Cannot upsert on table with no Primary Key')
-        for chunk in [data[i:i+chunksize] for i in range(0, len(data), chunksize)]:
-            stmt = pg_insert(table).values(chunk.to_dict('records'))
+        for start in range(0, len(data), chunksize):
+            rows = _records(data.iloc[start:start+chunksize])
+            stmt = pg_insert(table).values(rows)
             update_dict = {}
             for column in table_inspect.columns:
                 if column.primary_key:
@@ -312,7 +347,7 @@ def postgres_upsert(
                 index_elements=index_elements,
                 set_=update_dict
             )
-            db.execute(stmt)
+            _execute_batch(db, stmt, table, data, start, start + len(rows))
 
 
 def sqlite_upsert(
@@ -333,10 +368,11 @@ def sqlite_upsert(
         index_elements = [column.name for column in table_inspect.primary_key]
         if len(index_elements) == 0:
             raise Exception('Cannot upsert on table with no Primary Key')
-        for chunk in [data[i:i+chunksize] for i in range(0, len(data), chunksize)]:
-            stmt = sqlite_insert(table).values(chunk.to_dict('records'))
+        for start in range(0, len(data), chunksize):
+            rows = _records(data.iloc[start:start+chunksize])
+            stmt = sqlite_insert(table).values(rows)
             stmt = stmt.prefix_with('OR REPLACE')
-            db.execute(stmt)
+            _execute_batch(db, stmt, table, data, start, start + len(rows))
 
 
 _MSSQL_COLLATION_CACHE: dict[str, tuple[str, str]] = {}
