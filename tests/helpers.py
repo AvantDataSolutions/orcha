@@ -33,6 +33,7 @@ _TRUNCATE_TABLES = [
     ("orcha", "tasks"),
     ("orcha", "runs"),
     ("orcha", "schedulers"),
+    ("orcha", "thread_health"),
     ("orcha_logs", "logs"),
     ("message_queue", "messages"),
 ]

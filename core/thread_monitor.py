@@ -583,3 +583,21 @@ def get_health_snapshot() -> list[dict]:
             }
             for row in rows
         ]
+
+
+def delete_instance_health(instance_id: str, stale_for: td) -> int:
+    """
+    Delete the persisted health rows of an instance that has stopped reporting.
+
+    Only rows which haven't been updated for ``stale_for`` are removed, so an
+    instance which has reported since the caller last looked is left alone. If
+    the process does still exist then its rows are written again by its next
+    successful snapshot. Returns the number of rows deleted.
+    """
+    if not is_configured():
+        return 0
+    with session_maker.begin() as session:
+        return session.query(ThreadHealthRecord).filter(
+            ThreadHealthRecord.instance_id == instance_id,
+            ThreadHealthRecord.updated_at < current_time() - stale_for,
+        ).delete()
