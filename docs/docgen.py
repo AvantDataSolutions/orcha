@@ -432,6 +432,7 @@ generator = DocstringToDocs(
         'orcha.core.tasks.TaskStatus': 'Tasks can be in the following states:\n- enabled: The task is enabled and will run\n- disabled: The task is disabled and will not run\n- error: The task has had too many failed runs. The task will not run until it is re-enabled\n- inactive: The task has not had any activity from the task_runner so has been disabled. \n- deleted: The task has been deleted and will not run',
         'orcha.core.tasks.VersionMismatchException': 'Exception raised when the version of the task/run does not match the version in the database.',
         'orcha.core.monitors.MONITOR_CONFIG': 'The configuration variable for the monitor. See orcha.core.monitors.Config for more information.',
+        'orcha.core.monitors.APPLICATION_NAME': 'The application_name given to orcha.core.initialise(), shown in the subject and header of email alerts.',
     })
 )
 

@@ -116,6 +116,13 @@ and alert classes. This must be set before using any of the
 monitor or alert classes.
 """
 
+APPLICATION_NAME: str | None = None
+"""
+The application_name given to orcha.core.initialise(). Email alerts
+put it in the subject and header so the recipient can tell where they
+came from. If it is empty then the emails are sent unbranded.
+"""
+
 class AlertOutputType(Enum):
     """
     This class is used to define the output type of the alert.
@@ -189,13 +196,17 @@ class MicrosoftEmailAlert(AlertBase):
             authority=MONITOR_CONFIG.authority,
             scope=MONITOR_CONFIG.scope
         )
-        subject = f'{self.subject}'
+        subject = self.subject
+        header = 'Orcha Monitor Alert'
+        if APPLICATION_NAME:
+            subject = f'[{APPLICATION_NAME}] {subject}'
+            header = f'{header} - {APPLICATION_NAME}'
         r = email.send_email(
             token=token,
             send_as=MONITOR_CONFIG.email_send_as,
             to=self.to,
             subject=subject,
-            header='Orcha Monitor Alert',
+            header=header,
             body=message,
             importance='high'
         )

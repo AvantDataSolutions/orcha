@@ -34,6 +34,10 @@ def initialise(
     - Sets up the kvdb store
     - (Optional) Sets up the monitor config if using monitors and alerts
     #### Args
+    - application_name: The name of this application, used on its database
+      connections. Email alerts also show it in their subject and header, so
+      use something that identifies the deployment (e.g. client and
+      environment). Pass an empty string to send unbranded emails.
     - instance_id: The name this process reports its thread health under in the
       UI. Defaults to `application_name`. Use a stable name (the default is) so a
       restart reuses the same id and overwrites its old rows instead of leaving a
@@ -122,6 +126,7 @@ def initialise(
         json=log_json
     )
     monitors.MONITOR_CONFIG = monitor_config
+    monitors.APPLICATION_NAME = application_name
     if monitor_config:
         # remove any leading or trailing slashes from urls
         if monitor_config.orcha_ui_base_url:
