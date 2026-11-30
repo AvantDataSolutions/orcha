@@ -46,13 +46,13 @@ def _inx_sp_request(api_key: str, url: str):
     )
 
     if r.status_code != 200:
-        raise Exception(f'API call failed, non 200 response: {r.status_code} ({r.text})')
+        raise requests.HTTPError(f'API call failed, non 200 response: {r.status_code} ({r.text})', response=r)
 
     return r
 
 def _inx_sp_api_call(api_key: str, base_url: str, endpoint: str, next_index = 0, query_params = {}) -> list[dict] | dict | None:
     if endpoint[0] != '/':
-        raise Exception('Endpoint must start with a leading /')
+        raise ValueError('Endpoint must start with a leading /')
     # Limit to 100 records per page to avoid timeouts
     # that were happening with 200 records per page
     query_string = '&'.join([f'{k}={v}' for k, v in query_params.items()])
@@ -67,7 +67,7 @@ def _inx_sp_api_call(api_key: str, base_url: str, endpoint: str, next_index = 0,
         r = _inx_sp_request(api_key, url)
 
     if r.status_code != 200:
-        raise Exception(f'API call failed, non 200 response: {r.status_code} ({r.text})')
+        raise requests.HTTPError(f'API call failed, non 200 response: {r.status_code} ({r.text})', response=r)
 
     data = r.json()['data']
     metadata = r.json().get('metadata', None)
@@ -108,7 +108,7 @@ def _get_sitepass_creds(rest_entity: RestEntity) -> RequestsCookieJar:
     r = requests.post(url, headers=headers, data=payload, allow_redirects=True)
 
     if r.status_code != 200:
-        raise Exception(f'Failed to get Sitepass scrape credentials with status code {r.status_code}')
+        raise requests.HTTPError(f'Failed to get Sitepass scrape credentials with status code {r.status_code}', response=r)
     if len(r.cookies) > 0:
         for c in r.cookies:
             auth_creds[c.name] = c.value or ''
@@ -239,9 +239,9 @@ def _get_worker_details(worker_id: str, api_key: str, base_url: str) -> pd.DataF
     )
 
     if worker is None:
-        raise Exception('API Call failed')
+        raise ValueError('API Call failed')
     if not isinstance(worker, dict):
-        raise Exception('Worker must be a dict')
+        raise TypeError('Worker must be a dict')
     if isinstance(worker, list):
         worker = worker[0]
 
@@ -397,7 +397,7 @@ def _get_workers(entity: SitepassApiEntity, run_item: RunItem | None = None):
         endpoint='/workers'
     )
     if team is None:
-        raise Exception('API Call failed')
+        raise ValueError('API Call failed')
 
     data = pd.DataFrame(columns=[
         'worker_id', 'user_name', 'first_name', 'last_name',
@@ -418,7 +418,7 @@ def _get_workers(entity: SitepassApiEntity, run_item: RunItem | None = None):
             data = pd.concat([data, worker_data])
         except Exception as e:
             if error_count > 5:
-                new_exception = Exception('Sitepass worker details error limit reached')
+                new_exception = RuntimeError('Sitepass worker details error limit reached')
                 raise new_exception from e
             error_count += 1
             print(f'Error processing worker {worker.get("id")}: {type(e).__name__} - {e}')
@@ -526,7 +526,7 @@ def _get_team_members(entity: SitepassApiEntity) -> pd.DataFrame:
     )
 
     if team is None:
-        raise Exception('API Call failed')
+        raise ValueError('API Call failed')
 
     records = []
     for member in team:
@@ -776,9 +776,9 @@ def _get_worker_workflow_step(
                         folder_path = folder_path.replace('//', '/')
                         os.makedirs(folder_path, exist_ok=True)
                         if 'resourceId' not in resource_info:
-                            raise Exception('No resourceId in resource info')
+                            raise ValueError('No resourceId in resource info')
                         if 'fileName' not in resource_info:
-                            raise Exception('No fileName in resource info')
+                            raise ValueError('No fileName in resource info')
                         res_id = resource_info['resourceId']
                         file_name = resource_info['fileName']
                         file_extension = os.path.splitext(file_name)[1]
@@ -826,7 +826,7 @@ def _get_worker_workflow_step(
                 resources=[]
             )
         else:
-            raise Exception(f'Unsupported field type: {field_type}')
+            raise ValueError(f'Unsupported field type: {field_type}')
 
     url = response.url
     worker_id = url.split('/')[-3]
@@ -1001,9 +1001,9 @@ def _get_action_step_resources(
             folder_path = folder_path.replace('//', '/')
             os.makedirs(folder_path, exist_ok=True)
             if 'resourceId' not in info:
-                raise Exception('No resourceId in resource info')
+                raise ValueError('No resourceId in resource info')
             if 'fileName' not in info:
-                raise Exception('No fileName in resource info')
+                raise ValueError('No fileName in resource info')
             file_extension = os.path.splitext(info['fileName'])[1]
             with open(f'{folder_path}/{info["resourceId"]}{file_extension}', 'wb') as f:
                 f.write(file_response.content)
@@ -1086,7 +1086,7 @@ def _get_action_step(
                         # raises. A new field type on one worker shouldn't stop
                         # a sweep over the whole team.
                         if strict:
-                            raise Exception(f'Unsupported action step field type: {field_type}')
+                            raise ValueError(f'Unsupported action step field type: {field_type}')
                         print(
                             f'Unknown action step field type {field_type!r} on field '
                             f'{field_key} (worker {worker_id}, action step {action_step_id}), '
