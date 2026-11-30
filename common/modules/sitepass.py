@@ -124,7 +124,7 @@ def _get_sitepass_creds(rest_entity: RestEntity) -> RequestsCookieJar:
 def _get_worker_details(worker_id: str, api_key: str, base_url: str) -> pd.DataFrame:
 
     @dataclass
-    class WorkerRaw():
+    class WorkerRaw:
         worker_id: str
         user_name: str
         first_name: str
@@ -142,7 +142,7 @@ def _get_worker_details(worker_id: str, api_key: str, base_url: str) -> pd.DataF
         legal_business_name: str
 
     @dataclass
-    class Resources():
+    class Resources:
         resource_id: str
         file_name: str
         file_size_in_kb: int
@@ -170,7 +170,7 @@ def _get_worker_details(worker_id: str, api_key: str, base_url: str) -> pd.DataF
 
 
     @dataclass
-    class FieldItem():
+    class FieldItem:
         field_id: str
         name: str
         type: str
@@ -178,7 +178,7 @@ def _get_worker_details(worker_id: str, api_key: str, base_url: str) -> pd.DataF
         resources: list[Resources]
 
     @dataclass
-    class SectionItem():
+    class SectionItem:
         section_id: str
         model_section_id: str
         name: str
@@ -186,14 +186,14 @@ def _get_worker_details(worker_id: str, api_key: str, base_url: str) -> pd.DataF
         fields: list[FieldItem]
 
     @dataclass
-    class StepItem():
+    class StepItem:
         step_id: str
         name: str
         status: str
         sections: list[SectionItem]
 
     @dataclass
-    class WorkerItem():
+    class WorkerItem:
         worker_id: str
         user_name: str
         first_name: str
@@ -897,7 +897,7 @@ _ACTION_STEP_KNOWN_TYPES = {
 
 
 @dataclass
-class _ActionFormField():
+class _ActionFormField:
     """A field as declared in the form structure, rather than its value"""
     field_key: str
     field_type: str
