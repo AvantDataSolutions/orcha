@@ -121,7 +121,7 @@ class RestSource(SourceBase, Generic[T, T2]):
 
 
         if self.data_entity is None:
-            raise Exception('No data entity set for source')
+            raise ValueError('No data entity set for source')
         else:
             url_with_query = self.data_entity.url
             if sub_path is not None:
@@ -169,11 +169,11 @@ class RestSource(SourceBase, Generic[T, T2]):
                 **request_kwargs
             )
             if not 200 <= response.status_code < 300:
-                raise Exception('\n'.join([
+                raise requests.HTTPError('\n'.join([
                     f'Response status code is not successful: {response.status_code}',
                     f'URL: {url_with_query}',
                     f'Response text: {response.text[:1000]}'
-                ]))
+                ]), response=response)
             pp_kwargs = postprocess_kwargs_override or self.postprocess_kwargs or {}
             if self.postprocess is not None:
                 return self.postprocess(response, **pp_kwargs)
@@ -229,7 +229,7 @@ class RestSink(SinkBase):
                 query_params = None
 
         if self.data_entity is None:
-            raise Exception('No data entity set for sink')
+            raise ValueError('No data entity set for sink')
         else:
             url_with_query = self.data_entity.url
             if sub_path is not None:
@@ -258,13 +258,13 @@ class RestSink(SinkBase):
             if self.preprocess is not None:
                 data = self.preprocess(request_data)
             elif isinstance(request_data, pd.DataFrame):
-                raise Exception('A preprocess function is required for dataframes')
+                raise TypeError('A preprocess function is required for dataframes')
             elif isinstance(request_data, str):
                 data = request_data
             elif isinstance(request_data, dict) or isinstance(request_data, list):
                 data = json.dumps(request_data)
             else:
-                Exception('Unable to convert request_data to a string')
+                raise TypeError('Unable to convert request_data to a string')
 
             if self.data_entity.user_name and self.data_entity.password:
                 _auth = (self.data_entity.user_name, self.data_entity.password)
@@ -282,9 +282,9 @@ class RestSink(SinkBase):
             )
 
             if response.status_code != 200:
-                raise Exception('\n'.join([
+                raise requests.HTTPError('\n'.join([
                     f'Response status code is not 200: {response.status_code}',
                     f'Response text: {response.text[:1000]}'
-                ]))
+                ]), response=response)
             else:
                 return response
