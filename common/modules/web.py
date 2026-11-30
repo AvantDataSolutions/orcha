@@ -168,10 +168,9 @@ class RestSource(SourceBase, Generic[T, T2]):
                 data=data,
                 **request_kwargs
             )
-
-            if response.status_code != 200:
+            if not 200 <= response.status_code < 300:
                 raise Exception('\n'.join([
-                    f'Response status code is not 200: {response.status_code}',
+                    f'Response status code is not successful: {response.status_code}',
                     f'URL: {url_with_query}',
                     f'Response text: {response.text[:1000]}'
                 ]))
