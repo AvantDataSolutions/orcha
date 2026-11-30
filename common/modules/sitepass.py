@@ -867,3 +867,317 @@ def _get_worker_workflow_step(
 
 
     return pd.DataFrame(rows)
+
+
+#######################################################################
+# Action Steps
+#######################################################################
+# Action steps are a separate concept to workflow steps; they hang off
+# /workers/{id}/action/steps rather than /workers/{id}/steps and their
+# forms are typed ACTION_FORM rather than WORKFLOW_STEP_FORM. The two id
+# spaces overlap but are unrelated: step 77 is 'Audiometric Tests' as an
+# action step, and 'Understanding Timesheeting' as a workflow step.
+# The external API does not expose action steps at all, so the scrape
+# entity is the only way to reach them.
+
+ACTION_STEP_COLUMNS = [
+    'worker_id', 'action_step_id', 'form_key', 'form_title',
+    'section_key', 'section_name', 'subsection_id', 'subsection_status',
+    'field_key', 'field_id', 'field_name', 'field_type', 'field_value',
+    'field_resources'
+]
+
+# Types seen on action forms. Unknown types are read as a plain value
+# rather than raising, see _get_action_step.
+_ACTION_STEP_KNOWN_TYPES = {
+    'wmsDate', 'wmsExpiryDate', 'wmsTextarea', 'wmsCheckbox', 'wmsFile',
+    'wmsInput', 'input', 'wmsRichDescription', 'wmsVideo',
+    'ui-select-single-search',
+}
+
+
+@dataclass
+class _ActionFormField():
+    """A field as declared in the form structure, rather than its value"""
+    field_key: str
+    field_type: str
+    label: str | None
+    section_key: str | None
+    section_name: str | None
+
+
+def _flatten_action_form_structure(
+        fields: list[dict],
+        section_key: str | None = None,
+        section_name: str | None = None,
+        flat: dict[str, _ActionFormField] | None = None
+    ) -> dict[str, _ActionFormField]:
+    """
+    The model only carries fieldKeys, so the structure has to be walked to
+    resolve labels. Fields nest under wmsSection wrappers, and repeatable
+    sections nest their row template again under templateOptions.fields.
+    Returns a fieldKey -> _ActionFormField lookup.
+    """
+    if flat is None:
+        flat = {}
+
+    for node in fields or []:
+        t_opts = node.get('templateOptions', {}) or {}
+        key = node.get('key')
+        node_type = node.get('type')
+
+        cur_key = section_key
+        cur_name = section_name
+        if node.get('wrapper') == 'wmsSection':
+            cur_key = str(key) if key is not None else section_key
+            cur_name = t_opts.get('label', section_name)
+
+        if key is not None and node_type is not None:
+            flat[str(key)] = _ActionFormField(
+                field_key=str(key),
+                field_type=node_type,
+                label=t_opts.get('label'),
+                section_key=cur_key,
+                section_name=cur_name
+            )
+
+        _flatten_action_form_structure(node.get('fieldGroup', []), cur_key, cur_name, flat)
+        _flatten_action_form_structure(t_opts.get('fields', []), cur_key, cur_name, flat)
+
+    return flat
+
+
+def _get_action_step_groups(response: requests.Response) -> pd.DataFrame:
+    """
+    Flatten the action step catalogue for a worker into one row per action
+    step. Use this to discover action step ids rather than hardcoding them.
+    """
+    body = response.json()
+    groups = body.get('data', body) if isinstance(body, dict) else body
+    worker_id = response.url.split('/')[-3]
+
+    rows = []
+    for group in groups or []:
+        for step in group.get('actionSteps', []) or []:
+            form = step.get('form', {}) or {}
+            rows.append({
+                'worker_id': worker_id,
+                'action_step_group_id': group.get('id'),
+                'action_step_group_name': group.get('name'),
+                'action_step_group_enabled': group.get('enabled'),
+                'action_step_id': step.get('id'),
+                'action_step_name': step.get('name'),
+                'action_step_enabled': step.get('enabled'),
+                'form_key': form.get('key'),
+                'form_title': form.get('title'),
+                'form_description': form.get('description'),
+                'visible_to_entity': step.get('visibleToEntity'),
+                'visible_to_contractor_admin': step.get('visibleToContractorAdmin'),
+            })
+
+    return pd.DataFrame(rows)
+
+
+def _get_action_step_resources(
+        field: dict,
+        output_folder: str | None,
+        worker_id,
+        action_step_id,
+        subsection_id
+    ) -> list[dict]:
+
+    resources: list[dict] = []
+    for res in field.get('resources', []) or []:
+        info = res.get('resource', {}) or {}
+        res_url = info.get('downloadUrl', '')
+        if res_url and output_folder is not None:
+            file_response = requests.get(res_url)
+            if file_response.status_code != 200:
+                raise FileNotFoundError(
+                    f'Failed to download resource file from: {res_url}' +
+                    f' For field key: {field.get("key")}'
+                )
+            folder_path = f'{output_folder}/{worker_id}/{action_step_id}/{subsection_id}'
+            folder_path = folder_path.replace('//', '/')
+            os.makedirs(folder_path, exist_ok=True)
+            if 'resourceId' not in info:
+                raise Exception('No resourceId in resource info')
+            if 'fileName' not in info:
+                raise Exception('No fileName in resource info')
+            file_extension = os.path.splitext(info['fileName'])[1]
+            with open(f'{folder_path}/{info["resourceId"]}{file_extension}', 'wb') as f:
+                f.write(file_response.content)
+        resources.append({
+            'resource_id': info.get('resourceId'),
+            'file_name': info.get('fileName', ''),
+            'file_size_in_kb': info.get('fileSizeKb', 0),
+            'file_type': info.get('fileType', ''),
+            'created': info.get('created', 0),
+            'url': res_url,
+        })
+
+    return resources
+
+
+def _get_action_step(
+        response: requests.Response,
+        output_folder: str | None = None,
+        strict: bool = False
+    ) -> pd.DataFrame:
+    """
+    Parse an ACTION_FORM into one row per field, with labels resolved from
+    the form structure.
+
+    Sections are repeatable, so a worker can hold several rows for the same
+    action step (e.g. one per audiometric test). subsection_id identifies
+    the row. A worker with no records returns an empty frame rather than
+    raising, as model.sections is simply empty.
+
+    #### Args:
+    - output_folder: if set, wmsFile resources are downloaded to
+      {output_folder}/{worker_id}/{action_step_id}/{subsection_id}
+    - strict: raise on a field type not in _ACTION_STEP_KNOWN_TYPES rather
+      than reading it as a plain value
+    """
+    form = response.json()
+    form = form.get('data', form) if isinstance(form, dict) else form
+
+    model = form.get('model', {}) or {}
+    context = model.get('context', {}) or {}
+    form_context = context.get('wmsFormContext', {}) or {}
+
+    worker_id = context.get('accountId')
+    action_step_id = form_context.get('contextPrimId')
+    # Fall back to the url if the form doesn't carry its own context
+    if worker_id is None or action_step_id is None:
+        url_parts = response.url.split('/')
+        worker_id = worker_id or url_parts[-4]
+        action_step_id = action_step_id or url_parts[-1].split('?')[0]
+
+    structure = _flatten_action_form_structure(form.get('fields', []))
+    sections = model.get('sections', {}) or {}
+
+    rows = []
+    for section_key, subsections in sections.items():
+        for subsection in subsections:
+            subsection_id = subsection.get('id')
+            for field in subsection.get('fieldGroup', []) or []:
+                field_key = str(field.get('key'))
+                s_field = structure.get(field_key)
+                field_type = field.get('type')
+                if field_type is None and s_field is not None:
+                    field_type = s_field.field_type
+
+                values = field.get('values', []) or []
+                value = values[0] if values else None
+                resources: list[dict] = []
+
+                if field_type == 'wmsFile':
+                    value = None
+                    resources = _get_action_step_resources(
+                        field, output_folder, worker_id, action_step_id, subsection_id
+                    )
+                else:
+                    value_id_map = field.get('valueIdMap') or {}
+                    if value_id_map and value is not None:
+                        value = value_id_map.get(str(value), value)
+                    if field_type not in _ACTION_STEP_KNOWN_TYPES:
+                        # Deliberately unlike _get_worker_workflow_step, which
+                        # raises. A new field type on one worker shouldn't stop
+                        # a sweep over the whole team.
+                        if strict:
+                            raise Exception(f'Unsupported action step field type: {field_type}')
+                        print(
+                            f'Unknown action step field type {field_type!r} on field '
+                            f'{field_key} (worker {worker_id}, action step {action_step_id}), '
+                            'reading as a plain value'
+                        )
+
+                rows.append({
+                    'worker_id': worker_id,
+                    'action_step_id': action_step_id,
+                    'form_key': form.get('key'),
+                    'form_title': form.get('title'),
+                    'section_key': section_key,
+                    'section_name': s_field.section_name if s_field else None,
+                    'subsection_id': subsection_id,
+                    'subsection_status': subsection.get('status'),
+                    'field_key': field_key,
+                    'field_id': field.get('id'),
+                    'field_name': s_field.label if s_field else None,
+                    'field_type': field_type,
+                    'field_value': value,
+                    'field_resources': resources,
+                })
+
+    return pd.DataFrame(rows, columns=ACTION_STEP_COLUMNS)
+
+
+class _SitepassActionStepGroupsPathLookup(TypedDict):
+    WORKER_ID: str
+    CLIENT_ID: str
+
+
+class _SitepassActionStepPathLookup(TypedDict):
+    WORKER_ID: str
+    ACTION_STEP_ID: str
+    CLIENT_ID: str
+
+
+class _SitepassActionStepPostprocessArgs(TypedDict, total=False):
+    output_folder: str
+    strict: bool
+
+
+class SitepassActionStepGroupsSource(
+        RestSource[_SitepassActionStepGroupsPathLookup, dict]
+    ):
+    """
+    The action step catalogue for a worker; one row per action step.
+    Returns the ids needed by SitepassActionStepSource.
+    """
+    def __init__(
+            self,
+            module_idk: str,
+            description: str,
+            scrape_entity: SitepassScrapeEntity,
+        ):
+        super().__init__(
+            module_idk=module_idk,
+            description=description,
+            data_entity=scrape_entity,
+            sub_path='/workers/{WORKER_ID}/action/steps?client={CLIENT_ID}&view=MY_TEAM',
+            query_params=None,
+            request_type='GET',
+            postprocess=_get_action_step_groups,
+    )
+
+
+class SitepassActionStepSource(
+        RestSource[_SitepassActionStepPathLookup, _SitepassActionStepPostprocessArgs]
+    ):
+    """
+    A single action step form for a single worker; one row per field.
+    Action step ids come from SitepassActionStepGroupsSource.
+    """
+    def __init__(
+            self,
+            module_idk: str,
+            description: str,
+            scrape_entity: SitepassScrapeEntity,
+            output_folder: str | None = None,
+            strict: bool = False,
+        ):
+        pp_args = _SitepassActionStepPostprocessArgs(strict=strict)
+        if output_folder:
+            pp_args['output_folder'] = output_folder
+        super().__init__(
+            module_idk=module_idk,
+            description=description,
+            data_entity=scrape_entity,
+            sub_path='/workers/{WORKER_ID}/action/steps/{ACTION_STEP_ID}?client={CLIENT_ID}',
+            query_params=None,
+            request_type='GET',
+            postprocess=_get_action_step,
+            postprocess_kwargs=pp_args
+    )
