@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from string import Formatter
 from typing import Any, Callable, Generic, Literal, Mapping, TypeVar
 
 import pandas as pd
@@ -92,19 +93,29 @@ class RestSource(SourceBase, Generic[T, T2]):
         sub_path/query_params: These are provided as a dynamic override
         for those set in the source.
         request_kwargs: kwargs are passed to the requests.request method.
-        path_lookup_values: A dictionary of values to replace in the sub_path.
+        path_lookup_values: Values for the {name} placeholders in the sub_path.
+        Raises a ValueError if a key has no matching placeholder, or if only
+        some of the placeholders are given values. If no values are passed
+        then the sub_path is used as written.
         """
         if sub_path_override is not None:
             sub_path = sub_path_override
         else:
             sub_path = self.sub_path
 
-        if sub_path and path_lookup_values:
+        if path_lookup_values:
+            template = sub_path or ''
+            # format() silently ignores unused keys, so check for them first
+            placeholders = {field for _, field, _, _ in Formatter().parse(template)}
+            unknown_keys = [k for k in path_lookup_values if k not in placeholders]
+            if unknown_keys:
+                raise ValueError(
+                    f'path_lookup_values keys {unknown_keys} have no placeholder in sub_path: {template!r}'
+                )
             try:
-                sub_path = sub_path.format(**path_lookup_values)
-            except Exception:
-                for k, v in path_lookup_values.items():
-                    sub_path = sub_path.replace(str(k), str(v))
+                sub_path = template.format(**path_lookup_values)
+            except (KeyError, IndexError) as e:
+                raise ValueError(f'Unfilled placeholder {e} in sub_path: {template!r}') from e
 
         if self.query_params is not None:
             if query_params_merge is not None:
