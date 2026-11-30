@@ -119,7 +119,7 @@ monitor or alert classes.
 APPLICATION_NAME: str | None = None
 """
 The application_name given to orcha.core.initialise(). Email alerts
-put it in the subject and header so the recipient can tell where they
+put it in the subject line and header so the recipient can tell where they
 came from. If it is empty then the emails are sent unbranded.
 """
 
@@ -207,6 +207,8 @@ class MicrosoftEmailAlert(AlertBase):
             to=self.to,
             subject=subject,
             header=header,
+            # The header already names the application, so leave it off here
+            title=self.subject,
             body=message,
             importance='high'
         )

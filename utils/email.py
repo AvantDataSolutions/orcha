@@ -19,6 +19,7 @@ def send_email(
         bcc: list[str] = [],
         importance: str = 'normal',
         attachments: list = [],
+        title: str | None = None,
     ):
     """
     Send an email using the Graph API.
@@ -34,12 +35,13 @@ def send_email(
     - bcc: The email address to bcc the email to.
     - importance: The importance of the email.
     - attachments: A list of attachments to attach to the email.
+    - title: The title shown inside the email. Defaults to the subject.
     """
     endpoint = f'https://graph.microsoft.com/v1.0/users/{send_as}/sendMail'
 
     email_html = _base_template.populate(
         header=header,
-        title=subject,
+        title=subject if title is None else title,
         content=body,
         footer='<a href="https://github.com/AvantDataSolutions/orcha">Orcha ETL</a>'
     )
