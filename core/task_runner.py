@@ -262,8 +262,9 @@ class ThreadHandler():
             # Join the helper thread to make sure it finishes
             helper_thread.join()
 
-            # We'll often have version mismatch issues here
-            # as the run has been updated in the helper thread
+            # Pick up the latest state (including the helper thread's final
+            # run_times write). The helper and the task function share this run
+            # object; its lock (RunItem._lock) keeps their writes from colliding.
             run.reload()
             # if any of the current_run_times have a retry_count > 0 then set status as WARN
             if run.output is not None:

@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import copy
+import functools
 import json
+import threading
 import traceback
 from abc import ABC
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime as dt
 from datetime import timedelta as td
 from enum import Enum
-from typing import Callable, Literal
+from typing import Literal
+from collections.abc import Callable
 from uuid import uuid4
 
 from croniter import croniter
@@ -804,6 +807,17 @@ The types of runs that can be created.
 - triggered: A run that is triggered on completion of another task
 """
 
+def _locked(method):
+    """
+    Run a RunItem method while holding that run object's lock. See
+    ``RunItem._lock`` for why.
+    """
+    @functools.wraps(method)
+    def wrapper(self: RunItem, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
 @dataclass
 class RunItem():
     """
@@ -849,6 +863,15 @@ class RunItem():
     # are dropped. Set when a run times out so the abandoned worker thread -- which
     # shares this object and can't be stopped -- can't mutate an already-failed run.
     _is_fenced: bool = False
+    # Runtime-only (not a DB column). The task runner's progress-helper thread
+    # and the task function share one RunItem and both write to it. Without this
+    # lock their version-checked writes interleave: both read the same
+    # update_timestamp, one commits, and the other raises
+    # VersionMismatchException, failing a run that actually worked. Reentrant
+    # because set_output -> reload/update -> reload nest.
+    _lock: threading.RLock = field(
+        default_factory=threading.RLock, init=False, repr=False, compare=False
+    )
 
     @staticmethod
     def _task_id_populate(task: str | TaskItem) -> TaskItem:
@@ -1170,6 +1193,7 @@ class RunItem():
                 raise Exception('Multiple runs found with same idk')
             return RunItem._from_record(data[0], task)
 
+    @_locked
     def reload(self):
         """
         Used to reload the run from the database to get the latest data.
@@ -1181,7 +1205,10 @@ class RunItem():
         db_data = RunItem.get(self.run_idk, task=self._task)
         if db_data is None:
             raise Exception('Run not found in database')
-        self.__dict__.update(db_data.__dict__)
+        state = dict(db_data.__dict__)
+        # Keep our own lock: we hold it now and other threads may be waiting on it.
+        del state['_lock']
+        self.__dict__.update(state)
 
     def fence(self) -> None:
         """
@@ -1204,6 +1231,7 @@ class RunItem():
                 WHERE run_idk = :run_idk
             '''), {'run_idk': self.run_idk})
 
+    @_locked
     def _update_db(self, ignore_updated_check: bool = False):
         if self._is_fenced:
             # The run has been fenced (it timed out and was failed); drop writes
@@ -1321,6 +1349,7 @@ class RunItem():
                 'run_idk': self.run_idk
             })
 
+    @_locked
     def update(
             self, status: RunStatus, progress: RunProgress,
             start_time: dt | None , end_time: dt | None,
@@ -1403,6 +1432,7 @@ class RunItem():
                     )
                     raise e
 
+    @_locked
     def set_status(
             self,
             status: RunStatus,
@@ -1472,6 +1502,7 @@ class RunItem():
                     )
                 )
 
+    @_locked
     def set_progress(
             self,
             progress: RunProgress,
@@ -1525,6 +1556,7 @@ class RunItem():
         )
 
 
+    @_locked
     def set_output(self, output: dict | None, merge = False):
         """
         Sets the output for the run. This will overwrite any existing output and

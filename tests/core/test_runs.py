@@ -1,6 +1,7 @@
 """Run lifecycle: creation, status/progress transitions, queries and pruning."""
 from __future__ import annotations
 
+import threading
 from datetime import datetime as dt
 from datetime import timedelta as td
 
@@ -148,3 +149,42 @@ def test_prune_runs_removes_all_and_makes_due(make_task, clock):
     is_due, last_run = task.is_run_due_with_last(schedule=task.schedule_sets[0])
     assert is_due is True
     assert last_run is None
+
+
+def test_threads_sharing_a_run_do_not_conflict(make_task):
+    # The runner's progress-helper thread and the task function share one
+    # RunItem and both write its output. Unsynchronised, their version-checked
+    # writes collide and one raises VersionMismatchException (and the run is
+    # failed). No `clock` fixture: a frozen clock gives every write the same
+    # update_timestamp, which would hide the conflict.
+    task = make_task(idk="shared_run_task")
+    run = _schedule(task)
+
+    rounds = 30
+    writers = ("helper", "task")
+    barrier = threading.Barrier(len(writers))
+    errors: list[BaseException] = []
+
+    def _write(key: str) -> None:
+        try:
+            for i in range(rounds):
+                barrier.wait()  # line both threads up so their writes overlap
+                run.set_output({f"{key}_{i}": i}, merge=True)
+        except threading.BrokenBarrierError:
+            pass  # the other writer failed; its error is the one we report
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+            barrier.abort()
+
+    threads = [threading.Thread(target=_write, args=(w,)) for w in writers]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    assert not any(t.is_alive() for t in threads), "writer threads hung"
+    assert errors == []
+
+    # Every write from both threads landed: none was lost to the other's merge.
+    stored = RunItem.get(run.run_idk)
+    assert stored is not None
+    assert stored.output == {f"{w}_{i}": i for w in writers for i in range(rounds)}
