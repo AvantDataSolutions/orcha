@@ -2,12 +2,13 @@ from dataclasses import dataclass
 from typing import Literal
 
 import pandas as pd
-
 from sqlalchemy import Table
 
 from orcha.core.module_base import DatabaseEntity
 from orcha.utils.sqlalchemy import (
-    postgres_partial_scaffold, postgres_upsert, sqlalchemy_replace
+    postgres_partial_scaffold,
+    postgres_upsert,
+    sqlalchemy_replace,
 )
 
 

@@ -2,13 +2,14 @@ from dataclasses import dataclass
 from typing import Literal
 
 import pandas as pd
+from sqlalchemy import Table
+
 from orcha.core.module_base import DatabaseEntity
 from orcha.utils.sqlalchemy import (
     mssql_partial_scaffold,
     mssql_upsert,
     sqlalchemy_replace,
 )
-from sqlalchemy import Table
 
 
 @dataclass

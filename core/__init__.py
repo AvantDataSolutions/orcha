@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 from orcha import migrations
-from orcha.core import database, monitors, thread_monitor
+
 # Imported for their side effects, not referenced directly here: loading these
 # modules registers their ORM record classes (TaskRecord, SchedulerRecord) onto
 # the shared Base, so they are mapped as soon as `orcha.core` is imported - see
 # the note in initialise(). Do not remove.
-from orcha.core import scheduler, tasks  # noqa: F401
+from orcha.core import database, monitors, scheduler, tasks, thread_monitor  # noqa: F401
+from orcha.utils import kvdb
 from orcha.utils.log import LogManager
 from orcha.utils.mqueue import Broker, Consumer, Producer
-from orcha.utils import kvdb
 
 _ORCHA_SCHEMA = 'orcha'
 

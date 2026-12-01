@@ -4,8 +4,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 from pandas import DataFrame
-from smb.SMBConnection import SMBConnection
-from smb.SMBConnection import OperationFailure
+from smb.SMBConnection import OperationFailure, SMBConnection
 
 from orcha.core.module_base import EntityBase, SinkBase, SourceBase
 

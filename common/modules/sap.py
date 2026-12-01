@@ -1,12 +1,13 @@
-import pandas as pd
 from dataclasses import dataclass
-from hdbcli import dbapi
 
+import pandas as pd
+from hdbcli import dbapi
 from pandas.core.api import DataFrame as DataFrame
 from sqlalchemy import Table, create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 from orcha.core.module_base import DatabaseEntity
+
 
 @dataclass
 class SAPEntity(DatabaseEntity):

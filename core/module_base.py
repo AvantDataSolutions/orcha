@@ -1,13 +1,12 @@
 from __future__ import annotations
 
+import inspect as py_inspect
 import time
 import traceback
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime as dt
 from functools import wraps
-from typing import Callable, Generic, Literal, TypeVar
-
-import inspect as py_inspect
+from typing import Generic, Literal, TypeVar
 
 import pandas as pd
 from sqlalchemy import Column, Index, MetaData, Table, inspect

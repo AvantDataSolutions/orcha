@@ -6,12 +6,12 @@ import json
 import threading
 import traceback
 from abc import ABC
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime as dt
 from datetime import timedelta as td
 from enum import Enum
 from typing import Literal
-from collections.abc import Callable
 from uuid import uuid4
 
 from croniter import croniter

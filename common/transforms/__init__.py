@@ -1,6 +1,7 @@
-from typing import List, Optional, TypedDict
+from typing import TypedDict
 
 import pandas as pd
+
 from orcha.core.module_base import TransformBase
 
 
@@ -46,8 +47,8 @@ and optionally replaces NaT with None, typically useful for writing to SQL datab
 _diff_inputs = TypedDict('_diff_inputs', {
     'new_df': pd.DataFrame,
     'old_df': pd.DataFrame,
-    'add_updated_col': Optional[bool],
-    'updated_col_name': Optional[str]
+    'add_updated_col': bool | None,
+    'updated_col_name': str | None
 })
 
 
