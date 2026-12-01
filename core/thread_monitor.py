@@ -74,8 +74,9 @@ class ThreadState(str, Enum):
     """
     The lifecycle state of a managed thread.
 
-    - ``starting``: the thread has been created but hasn't completed a tick yet.
-    - ``running``: alive and actively running ticks without error.
+    - ``starting``: the thread has been created but hasn't emitted a heartbeat.
+    - ``running``: alive and heartbeating, including during a startup delay or
+      the wait between ticks.
     - ``idle``: alive but its run condition is currently False (e.g. the
       scheduler is stopped/paused) so it is intentionally not doing work.
     - ``errored``: alive and looping, but the most recent tick raised.
@@ -248,6 +249,8 @@ class ManagedThread:
         """
         with self._lock:
             self.last_heartbeat = current_time()
+            if self._base_state == ThreadState.starting:
+                self._base_state = ThreadState.running
 
     # -- introspection ---------------------------------------------------
 
