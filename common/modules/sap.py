@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import pandas as pd
 from hdbcli import dbapi
 from pandas.core.api import DataFrame as DataFrame
-from sqlalchemy import Table, create_engine, text
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 from orcha.core.module_base import DatabaseEntity
@@ -50,13 +50,11 @@ class SAPEntity(DatabaseEntity):
     def read_sql(self, query: str, **kwargs) -> DataFrame:
         if not self.engine:
             raise Exception('No engine set')
-        conn = self.engine.connect()
-        if self.default_schema:
-            conn.execute(text(f'SET SCHEMA {self.default_schema}'))
-        result = pd.read_sql(text(query), conn, **kwargs)
-        conn.close()
-        return result
+        # The context manager closes the connection even if the query fails
+        with self.engine.connect() as conn:
+            if self.default_schema:
+                conn.execute(text(f'SET SCHEMA {self.default_schema}'))
+            return pd.read_sql(text(query), conn, **kwargs)
 
-
-    def to_sql(self, kwargs) -> None:
+    def to_sql(self, *args, **kwargs) -> None:
         raise NotImplementedError("SAPEntity is read-only and does not support to_sql.")

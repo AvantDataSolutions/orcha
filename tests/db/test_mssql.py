@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import pandas as pd
 import pytest
-from sqlalchemy import Column, Integer, String, text
+from sqlalchemy import Column, Integer, MetaData, String, Table, text
+from sqlalchemy.dialects import mssql as mssql_dialect
 from sqlalchemy.dialects.mssql import NVARCHAR
 
-from orcha.utils.sqlalchemy import mssql_upsert
+from orcha.utils.sqlalchemy import _mssql_temp_table_dtypes, mssql_upsert
 
 
 def _pk(name="id"):
@@ -184,3 +185,56 @@ def test_upsert_succeeds_across_collation_mismatch(mssql_odd_collation, df):
     mssql_upsert(df(k=["b", "c"], v=["22", "3"]), mssql_odd_collation.s_maker, table)
 
     assert sorted(mssql_odd_collation.rows(table)) == [("a", "1"), ("b", "22"), ("c", "3")]
+
+
+# --- Text dtypes (pandas 3 makes text columns 'str', not object) ---------------
+
+_UNICODE_NAMES = ["Zoë", "张伟", "Ngā Tāngata"]
+
+
+def test_temp_table_types_cover_pandas_string_dtypes():
+    """
+    Every text dtype gets an NVARCHAR temp column: object, 'string' (pd.NA) and
+    'str' (NaN; pandas 3's default for text). Before, 'str' was missed and pandas
+    created the temp column as TEXT, which isn't Unicode. No database needed.
+    """
+    table = Table(
+        "dtypes", MetaData(),
+        _pk(),
+        Column("short", NVARCHAR(50)),
+        Column("long", NVARCHAR(None)),
+        Column("as_string", String(20)),
+        Column("as_object", NVARCHAR(30)),
+    )
+    data = pd.DataFrame({
+        "id": [1, 2],
+        "short": pd.Series(["a", None], dtype=pd.StringDtype(na_value=float("nan"))),
+        "long": pd.Series(["b", None], dtype=pd.StringDtype(na_value=float("nan"))),
+        "as_string": pd.Series(["c", None], dtype="string"),
+        "as_object": pd.Series(["d", None], dtype=object),
+        "extra": pd.Series(["not in the table", None], dtype=pd.StringDtype(na_value=float("nan"))),
+    })
+
+    dtypes = _mssql_temp_table_dtypes(data, table)
+
+    rendered = {c: t.compile(dialect=mssql_dialect.dialect()) for c, t in dtypes.items()}
+    assert rendered == {
+        "short": "NVARCHAR(50)",
+        "long": "NVARCHAR(max)",
+        "as_string": "NVARCHAR(20)",
+        "as_object": "NVARCHAR(30)",
+        "extra": "NVARCHAR(16)",  # sized from the data
+    }
+
+
+@pytest.mark.parametrize("dtype", [pd.StringDtype(na_value=float("nan")), "string", object])
+def test_upsert_keeps_unicode_text(mssql, dtype):
+    """Non-ASCII text survives the temp table and MERGE, whatever the text dtype."""
+    table = mssql.make_table("upsert_unicode", [_pk(), Column("name", NVARCHAR(50))])
+    names = pd.Series(_UNICODE_NAMES + [None], dtype=dtype)
+
+    mssql_upsert(pd.DataFrame({"id": [1, 2, 3, 4], "name": names}), mssql.s_maker, table)
+
+    assert mssql.rows(table, order_by=[table.c.id]) == [
+        (1, "Zoë"), (2, "张伟"), (3, "Ngā Tāngata"), (4, None)
+    ]

@@ -6,7 +6,7 @@ import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import wraps
-from typing import Generic, Literal, TypeVar
+from typing import Concatenate, Generic, Literal, TypeVar
 
 import pandas as pd
 from sqlalchemy import Column, Index, MetaData, Table, inspect
@@ -39,16 +39,16 @@ class ModuleConfig():
     - max_retries(int): The maximum number of retries to attempt.
     - retry_interval(int): The interval in seconds at which to retry.
     - notebook_mode(bool): If true, this will print exceptions rather than
+        raising them *where possible*. This is intended for use in notebooks
+        where only partial credentials are provided for using a few modules
+        and the rest of the modules are not intended to be run and therefore
+        not require credentials to be set. Calling functions of modules that
+        require credentials will still raise an exception, often NoneType
+        ValueError exceptions.
     - kvdb_local_fallback(bool): If true, will attempt to fall back to
         local kvdb storage when postgres is not available.
     - log_to_console(bool): If true, will print log entries to the console
         instead of sending them to the database.
-    raising them *where possible*. This is intended for use in notebooks
-    where only partial credentials are provided for using a few modules
-    and the rest of the modules are not intended to be run and therefore
-    not require credentials to be set. Calling functions of modules that
-    require credentials will still raise an exception, often NoneType ValueError
-    exceptions.
     """
     max_retries: int = 1
     retry_interval: int = 10
@@ -115,11 +115,15 @@ def module_function(func):
                 module_type = 'SinkBase'
             elif issubclass(owner_cls, TransformBase):
                 module_type = 'TransformBase'
-        # Either use any retry config passed in or use the global one
-        module_config = kwargs.get('module_config', GLOBAL_MODULE_CONFIG)
-        # get the number of retries for this module, quietly passed via kwargs
+        # Either use a retry config quietly passed in via kwargs or the global
+        # one. Pop it so it is not forwarded: module functions hand their
+        # kwargs on (e.g. a sink's save passes them to pandas to_sql).
+        module_config = kwargs.pop('module_config', GLOBAL_MODULE_CONFIG)
         if not isinstance(module_config, ModuleConfig):
-            Exception(f'Exception (ValueError) in {module_base.module_idk} ({module_base.module_idk}) module: module_config must be of type ModuleConfig')
+            raise TypeError(
+                f'{module_base.module_idk} module: module_config must be of type '
+                f'ModuleConfig, not {type(module_config).__name__}'
+            )
 
         retry_count = 0
         retry_exceptions = []
@@ -167,11 +171,11 @@ def module_function(func):
                 retry_exceptions.append(str(e))
 
                 # if we're on the last retry then we should raise the exception
+                # (retry_count now equals the number of attempts made)
                 if retry_count > module_config.max_retries:
                     raise Exception(
-                        f'Exception ({type(e).__name__}) in \
-                        {module_base.module_idk} module: {e} \
-                        (total attempts: {retry_count + 1})'
+                        f'Exception ({type(e).__name__}) in {module_base.module_idk} '
+                        f'module: {e} (total attempts: {retry_count})'
                     ) from e
                 else:
                     # if we're not on the last retry then we should wait
@@ -416,7 +420,12 @@ class DatabaseEntity(EntityBase):
             raise NotImplementedError(f'{__class__.__name__} does not implement delete_replace')
         elif self.engine is None:
             raise Exception('No engine set')
-        data.to_sql(table.name, self.engine, if_exists=if_exists, index=index, **kwargs)
+        # Hand pandas a connection in a transaction we own. Given an engine,
+        # pandas commits its own transaction even when the write fails, which
+        # keeps the rows before the failing one on backends (e.g. sqlite) that
+        # do not abort the transaction on error. Ours rolls back on error.
+        with self.engine.begin() as conn:
+            data.to_sql(table.name, conn, if_exists=if_exists, index=index, **kwargs)
 
 
 @dataclass
@@ -527,20 +536,26 @@ class DatabaseSource(SourceBase):
 
 # Used by PythonSource to bind a specific source type to its callable
 GenericEntity = TypeVar('GenericEntity', bound=EntityBase)
-
+# What a PythonSource's function returns: bound to a DataFrame or None, so sources stay
+# dataframe-only. It lets get() be typed as exactly what the function declares
+# (DataFrame, or DataFrame | None) rather than always DataFrame | None.
+SourceData = TypeVar('SourceData', bound=pd.DataFrame | None)
+ 
 @dataclass
-class PythonSource(SourceBase, Generic[GenericEntity]):
+class PythonSource(SourceBase, Generic[GenericEntity, SourceData]):
     """
     A generic source that executes arbitrary python code
     to return any data that is required.
-    Returns a dataframe.
+    The function is called with the data entity, then any keyword
+    arguments given to get(), and returns a dataframe (or None);
+    get() returns what the function returns.
     """
     data_entity: GenericEntity | None
-    function: Callable[[GenericEntity], pd.DataFrame | None]
+    function: Callable[Concatenate[GenericEntity, ...], SourceData]
     tables: list[Table] = field(default_factory=list)
-
+ 
     @module_function
-    def get(self, **kwargs) -> pd.DataFrame | None:
+    def get(self, **kwargs) -> SourceData:
         """
         Calls the source function with the data entity
         as the first argument and any kwargs after that
@@ -549,7 +564,7 @@ class PythonSource(SourceBase, Generic[GenericEntity]):
             raise Exception('No data entity set for source')
         else:
             return self.function(self.data_entity, **kwargs)
-
+ 
 
 @dataclass
 class NonDataSinkBase(ModuleBase):
@@ -622,17 +637,20 @@ class DatabaseSink(SinkBase):
                 index=self.index,
                 **kwargs
             )
-        except DBAPIError as e:
+        except (DBAPIError, pd.errors.DatabaseError) as e:
             # Writes done in batches (upsert, delete_replace) already raise a
             # DataWriteError; this covers the rest (pandas to_sql, MSSQL MERGE).
+            # pandas >= 3 wraps the SQLAlchemy error from to_sql in its own
+            # DatabaseError, so look through that to the driver error.
+            db_error = (e.__cause__ or e) if isinstance(e, pd.errors.DatabaseError) else e
             engine = getattr(self.data_entity, 'engine', None)
             write_error = to_write_error(
-                e, table=self.table, data=data,
+                db_error, table=self.table, data=data,
                 dialect=engine.dialect.name if engine is not None else None
             )
             if write_error is None:
                 raise
-            raise write_error from e
+            raise write_error from db_error
 
 
 @dataclass

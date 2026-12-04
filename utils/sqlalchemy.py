@@ -94,7 +94,7 @@ def mssql_partial_scaffold(user: str, passwd: str, server: str, db: str):
     """
     Creates a connection to a database without a schema or
     declarative base object. Returns the engine and sessionmaker.
-    Postgres specific connection parameters are set here.
+    MSSQL specific connection parameters are set here.
     """
     engine = create_engine(
         f'mssql+pymssql://{user}:{passwd}@{server}/{db}'
@@ -415,8 +415,44 @@ def _mssql_collations(session, conn) -> tuple[str, str]:
     result = (row.ServerCollation, row.DatabaseCollation)
     _MSSQL_COLLATION_CACHE[key] = result
     return result
-
-
+ 
+ 
+def _mssql_temp_table_dtypes(data: pd.DataFrame, table: Table) -> dict[str, NVARCHAR]:
+    """
+    The SQL types of the text columns of the temporary table ``mssql_upsert``
+    stages ``data`` in, so text goes in as NVARCHAR.
+ 
+    Text is any object column, or a pandas string dtype: ``string`` (pd.NA for
+    missing) or ``str``, the default for text from pandas 3 (NaN for missing).
+    Left to pandas, a string-dtype column is created as TEXT, which isn't
+    Unicode: characters outside the database code page come back as '?'.
+    """
+    dtypes: dict[str, NVARCHAR] = {}
+    for col in data.columns:
+        col = str(col)
+        dtype = data[col].dtype
+        if not (pd.api.types.is_object_dtype(dtype) or pd.api.types.is_string_dtype(dtype)):
+            continue
+        col_def = table.columns.get(col)
+        if col_def is not None and isinstance(col_def.type, String):
+            # Honor the table's declared length. A length of None means
+            # VARCHAR/NVARCHAR(MAX); preserve it (NVARCHAR(None) renders as
+            # NVARCHAR(max)) rather than collapsing it to a finite,
+            # truncating length.
+            dtypes[col] = NVARCHAR(col_def.type.length)
+        else:
+            # Not a declared string column (e.g. an extra column in the data,
+            # or a non-string type): size from the max length observed in the
+            # data (capped at 4000, or 200 as a safe default).
+            try:
+                sample_max = int(data[col].astype(str).str.len().max())
+                length = max(1, min(4000, sample_max or 200))
+            except Exception:
+                length = 200
+            dtypes[col] = NVARCHAR(length)
+    return dtypes
+ 
+ 
 def mssql_upsert(
         data: pd.DataFrame,
         s_maker: sessionmaker[Session],
@@ -438,7 +474,7 @@ def mssql_upsert(
         table_inspect = inspect(table)
         if table_inspect is None:
             return None
-
+ 
         temp_table = f'#temp_{token_hex(16)}'
         merge_on = [column.name for column in table_inspect.primary_key]
         non_pk_cols = [
@@ -448,10 +484,10 @@ def mssql_upsert(
         # Remove any columns that aren't in the data to avoid column
         # name errors; e.g. __valid_to in temporal tables
         non_pk_cols = [c for c in non_pk_cols if c in data.columns]
-
+ 
         if len(merge_on) == 0:
             raise Exception('Cannot upsert on table with no Primary Key')
-
+ 
         schema_str = str(table.schema)
         if schema_str is None:
             raise Exception('Table schema is None')
@@ -459,32 +495,7 @@ def mssql_upsert(
             schema_str = '[' + schema_str
         if schema_str[-1] != ']':
             schema_str = schema_str + ']'
-
-        dtype_map = {}
-        for col in data.columns:
-            # treat object/string dtypes as text
-            if data[col].dtype == object or str(data[col].dtype).startswith('string'):
-                try:
-                    col_def = table_inspect.columns[col]
-                except Exception:
-                    col_def = None
-                if col_def is not None and isinstance(col_def.type, String):
-                    # Honor the table's declared length. A length of None means
-                    # VARCHAR/NVARCHAR(MAX); preserve it (NVARCHAR(None) renders as
-                    # NVARCHAR(max)) rather than collapsing it to a finite,
-                    # truncating length.
-                    dtype_map[col] = NVARCHAR(col_def.type.length)
-                else:
-                    # Not a declared string column (e.g. an extra column in the data,
-                    # or a non-string type): size from the max length observed in the
-                    # data (capped at 4000, or 200 as a safe default).
-                    try:
-                        sample_max = int(data[col].astype(str).str.len().max())
-                        length = max(1, min(4000, sample_max or 200))
-                    except Exception:
-                        length = 200
-                    dtype_map[col] = NVARCHAR(length)
-
+ 
         data.to_sql(
             name=temp_table,
             schema=schema_str,
@@ -492,7 +503,7 @@ def mssql_upsert(
             method='multi',
             chunksize=chunksize,
             index=False,
-            dtype=dtype_map
+            dtype=_mssql_temp_table_dtypes(data, table)
         )
 
         # The temp table inherits the *server* collation, so if the target

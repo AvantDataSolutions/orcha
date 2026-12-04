@@ -61,4 +61,7 @@ class SQLiteEntity(DatabaseEntity):
                 data=data
             )
 
-        data.to_sql(table.name, self.engine, if_exists=if_exists, index=index, **kwargs)
+        # In our own transaction so a failed write leaves nothing behind (see
+        # DatabaseEntity.to_sql)
+        with self.engine.begin() as conn:
+            data.to_sql(table.name, conn, if_exists=if_exists, index=index, **kwargs)

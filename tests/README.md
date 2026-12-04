@@ -9,6 +9,11 @@ orcha/tests/
   conftest.py            # sys.path setup, clock fixture, DB-env skip guard
   helpers.py             # env vars, empty_database(), FakeClock, noop_task
   pytest.ini             # config (defaults to the core suite)
+  docker-compose.yml     # test Postgres + SQL Server, and the suite containers
+  docker-compose.override.yml  # publishes the test DBs on localhost
+  test_email_alerts.py   # DB-free: alert email branding
+  test_logging_failures.py  # DB-free: callback/alert failures are logged
+  test_module_function.py   # DB-free: the module_function retry decorator
   core/                  # tests that run against an INITIALISED orcha
     conftest.py          # session initialise(), per-test DB truncate,
                          #   scheduler + make_task fixtures, Producer patch
@@ -16,6 +21,10 @@ orcha/tests/
     test_runs.py
     test_scheduler.py    # deterministic, fake-clock, no sleeps
     test_runner.py
+    test_monitors.py     # monitors don't share mutable defaults
+    test_mqueue.py       # message-id uniqueness
+    test_threading.py    # timeout helper isolation, run fence
+    test_thread_monitor.py  # persisted thread-health rows
   uninitialised/         # tests that orcha refuses to work before initialise()
     test_uninitialised.py
   db/                    # backend-specific helpers in orcha.utils.sqlalchemy
@@ -23,6 +32,7 @@ orcha/tests/
     test_mssql.py        # mssql_upsert
     test_postgres.py     # postgres_upsert, get(), get_latest_versions()
     test_sqlite.py       # sqlite_upsert, sqlalchemy_replace
+    test_write_errors.py # DataWriteError from rejected writes, incl. via sinks
 ```
 
 ## Key ideas
@@ -59,7 +69,8 @@ docker compose down -v
 ### Locally against a Postgres
 
 Point the suite at any empty Postgres (it runs its own migrations). For example
-using the compose database exposed on `localhost:6432`:
+using the compose database, which `docker-compose.override.yml` publishes on
+`localhost:6432`:
 
 ```bash
 cd orcha/tests && docker compose up -d orcha-tests-db && cd ../..
@@ -76,11 +87,22 @@ pytest orcha/tests/uninitialised
 If the `ORCHA_CORE_*` environment variables are not set, the DB-backed tests are
 skipped with a clear message rather than failing.
 
+### DB-free tests
+
+The `test_*.py` files at the top of `orcha/tests` need no database and no
+initialised orcha. They are not in the default `testpaths` either:
+
+```bash
+pytest orcha/tests/test_*.py
+```
+
 ## Database suite (`db`)
 
 Tests for the backend-specific helpers in `orcha.utils.sqlalchemy`
 (`mssql_upsert`, `postgres_upsert`, `sqlite_upsert`, `sqlalchemy_replace`,
-`get`, `get_latest_versions`), run against real engines. It does **not** require
+`get`, `get_latest_versions`) and for `orcha.utils.write_errors` (a rejected
+write raised as a `DataWriteError`, including through a `DatabaseSink`), run
+against real engines. It does **not** require
 `orcha` to be initialised, and each backend gates itself:
 
 - **sqlite** always runs (an on-disk temp database, no service needed).
@@ -108,9 +130,3 @@ pytest orcha/tests/db
 The SQL Server container (`mcr.microsoft.com/mssql/server`) needs ~2 GB RAM. The
 target database is created automatically from `master` on first run. With no env
 vars set, only the sqlite tests run and the rest skip.
-
-> One test — `test_all_columns_are_primary_key` — is an `xfail`: it documents a
-> known `mssql_upsert` bug (an all-primary-key table produces an empty
-> `MERGE ... UPDATE SET`, a syntax error). When the pending `mssql_upsert`
-> optimisation fixes it, the strict xfail will flip to a failure — remove the
-> marker at that point.

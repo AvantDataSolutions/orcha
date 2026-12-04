@@ -68,12 +68,15 @@ class PostgresEntity(DatabaseEntity):
                 chunksize=chunksize
             )
 
-        data.to_sql(
-            table.name,
-            self.engine,
-            if_exists=if_exists,
-            index=index,
-            schema=table.schema,
-            chunksize=chunksize,
-            **kwargs
-        )
+        # In our own transaction so a failed write leaves nothing behind (see
+        # DatabaseEntity.to_sql)
+        with self.engine.begin() as conn:
+            data.to_sql(
+                table.name,
+                conn,
+                if_exists=if_exists,
+                index=index,
+                schema=table.schema,
+                chunksize=chunksize,
+                **kwargs
+            )

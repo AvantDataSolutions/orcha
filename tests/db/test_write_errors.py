@@ -19,6 +19,7 @@ from sqlalchemy.exc import DataError, IntegrityError, ProgrammingError
 
 import orcha.core.module_base as module_base
 from orcha.common.modules.postgres import PostgresEntity
+from orcha.common.modules.sqlite import SQLiteEntity
 from orcha.core.module_base import DatabaseSink
 from orcha.utils.sqlalchemy import postgres_upsert, sqlalchemy_replace, sqlite_upsert
 from orcha.utils.write_errors import DataWriteError, to_write_error
@@ -271,6 +272,35 @@ def test_sqlite_duplicate_key(sqlite):
 
     problem = _only_problem(exc_info.value)
     assert (problem.column, problem.index) == ("id", [100, 103])
+
+
+@pytest.mark.parametrize("if_exists", ["append", "upsert"])
+def test_sqlite_sink_raises_data_write_error_without_retrying(sqlite, monkeypatch, if_exists):
+    # The sink test that needs no database service. 'append' goes through
+    # pandas to_sql, which (pandas >= 3) wraps the driver error in its own
+    # DatabaseError; the sink must still see a data error and not retry it.
+    table = sqlite.make_table(f"we_sqlite_sink_{if_exists}", _cols())
+    entity = SQLiteEntity(module_idk="we_sqlite_entity", description="", database_path=sqlite.engine.url.database)
+    entity._tables.append(table)
+    sink = DatabaseSink(
+        module_idk="orders_sink", description="", data_entity=entity, table=table, if_exists=if_exists,
+    )
+    sleeps = []
+    monkeypatch.setattr(module_base.time, "sleep", sleeps.append)
+
+    try:
+        with pytest.raises(DataWriteError) as exc_info:
+            sink.save(_frame(5, qty={1: None}))
+    finally:
+        entity.engine.dispose()
+
+    err = exc_info.value
+    assert err.module_idk == "orders_sink"
+    assert isinstance(err.__cause__, IntegrityError)
+    problem = _only_problem(err)
+    assert (problem.column, problem.index) == ("qty", [101])
+    assert sleeps == []  # a data error is not retried
+    assert sqlite.rows(table) == []
 
 
 # --- to_write_error without a database --------------------------------------

@@ -44,8 +44,8 @@ class MssqlEntity(DatabaseEntity):
         ) -> None:
         """
         This is a wrapper around pd.to_sql except where 'upsert' is used
-        and database specific upserts are used
-        kwargs: collation will be passed to upsert if provided
+        and database specific upserts are used. The upsert detects and
+        handles a database collation that differs from the server's itself.
         """
         if table not in self._tables:
             raise Exception('Table not defined in this entity')
@@ -66,4 +66,7 @@ class MssqlEntity(DatabaseEntity):
                 data=data
             )
 
-        data.to_sql(table.name, self.engine, if_exists=if_exists, index=index, schema=table.schema, **kwargs)
+        # In our own transaction so a failed write leaves nothing behind (see
+        # DatabaseEntity.to_sql)
+        with self.engine.begin() as conn:
+            data.to_sql(table.name, conn, if_exists=if_exists, index=index, schema=table.schema, **kwargs)
